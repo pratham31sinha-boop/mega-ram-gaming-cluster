@@ -4,8 +4,8 @@ set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 echo "=== Installing Python, XFCE, noVNC, TigerVNC, and XRDP inside Cloud Main Host ==="
 sudo rm -f /etc/apt/sources.list.d/yarn* 2>/dev/null || true
-sudo apt-get update -qq
-sudo apt-get install -y -qq --no-install-recommends \
+sudo DEBIAN_FRONTEND=noninteractive apt-get update -qq
+sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
   python3 xfce4 xfce4-terminal dbus-x11 tigervnc-standalone-server novnc websockify xrdp xorgxrdp mesa-utils procps
 
 sudo usermod -aG ssl-cert xrdp 2>/dev/null || true
