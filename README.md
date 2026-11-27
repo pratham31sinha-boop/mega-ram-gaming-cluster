@@ -36,6 +36,7 @@ mega-ram-gaming-cluster/
 │   ├── nbd_server.py                 # Standard NBD Newstyle TCP server backed by Coordinator
 │   ├── pager.py                      # Rootless user-space PagedArena (LRU RAM cache + remote paging)
 │   ├── monitor.py                    # Stdlib HTTP JSON & live HTML dashboard (:18080)
+│   ├── http_node.py                  # NAT-friendly HTTP/HTTPS memory supporter node (:19180)
 │   └── cli.py                        # `python3 -m megaram` CLI
 ├── scripts/
 │   ├── check_prereqs.sh              # Inspects OS, CPU, RAM, GPU, NIC speed, privileges, tools
@@ -120,6 +121,21 @@ sudo systemctl enable --now megaram-node
 Optional kernel-level NBD swap (reads risk warning and requires explicit `YES` confirmation):
 ```bash
 sudo ./scripts/start_network_swap.sh 127.0.0.1 10809 megaram0 /dev/nbd0 10
+```
+
+### 5. Attaching NAT-Forwarded HTTP/HTTPS Supporter Nodes (e.g., 2× 16 GB GitHub Codespaces)
+
+On remote containers behind NAT (like GitHub Codespaces via `.devcontainer/devcontainer.json`):
+```bash
+python3 -m megaram http-node --node-id cs-node-01 --port 19180 --capacity-mb 12288
+```
+On the main coordinator host (with GitHub token kept in an env var, never in files):
+```bash
+python3 -m megaram attach-http \
+  --node-id cs-node-01 \
+  --url https://<codespace-name>-19180.app.github.dev \
+  --capacity-mb 12288 \
+  --github-token-env GH_TOKEN
 ```
 
 Safe stop & rollback:
