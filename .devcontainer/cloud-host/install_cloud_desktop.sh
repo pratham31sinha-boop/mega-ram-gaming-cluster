@@ -6,11 +6,29 @@ echo "=== Installing Full Polished Ubuntu 24.04 XFCE Desktop inside Cloud Main H
 sudo rm -f /etc/apt/sources.list.d/yarn* 2>/dev/null || true
 sudo DEBIAN_FRONTEND=noninteractive apt-get update -qq
 sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+  curl ca-certificates desktop-file-utils \
   python3 python3-pil xfce4 xfce4-terminal xfce4-whiskermenu-plugin xfce4-taskmanager \
   xfce4-notifyd dbus-x11 tigervnc-standalone-server novnc websockify xrdp xorgxrdp \
   mesa-utils procps yaru-theme-gtk yaru-theme-icon papirus-icon-theme arc-theme \
   fonts-inter fonts-noto-core mousepad ristretto file-roller thunar-archive-plugin \
-  gvfs-backends btop htop epiphany-browser desktop-base
+  gvfs-backends btop htop desktop-base
+
+if ! command -v google-chrome-stable >/dev/null 2>&1; then
+  curl -fsSL https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb -o /tmp/chrome.deb
+  sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq /tmp/chrome.deb
+  rm -f /tmp/chrome.deb
+fi
+
+sudo tee /usr/local/bin/google-chrome-container >/dev/null <<'EOF'
+#!/bin/sh
+exec /usr/bin/google-chrome-stable --no-sandbox --disable-dev-shm-usage --disable-gpu --no-first-run --no-default-browser-check "$@"
+EOF
+sudo chmod +x /usr/local/bin/google-chrome-container
+sudo ln -sf /usr/local/bin/google-chrome-container /usr/local/bin/google-chrome-stable
+sudo ln -sf /usr/local/bin/google-chrome-container /usr/local/bin/google-chrome
+sudo ln -sf /usr/local/bin/google-chrome-container /usr/local/bin/x-www-browser
+sudo sed -i 's|/usr/bin/google-chrome-stable|/usr/local/bin/google-chrome-container|g' /usr/share/applications/google-chrome.desktop 2>/dev/null || true
+sudo sed -i 's|/usr/bin/google-chrome-stable|/usr/local/bin/google-chrome-container|g' /usr/share/applications/com.google.Chrome.desktop 2>/dev/null || true
 
 sudo usermod -aG ssl-cert xrdp 2>/dev/null || true
 sudo usermod -aG render xrdp 2>/dev/null || true
@@ -84,10 +102,22 @@ cat > "${HOME}/Desktop/MEGA-RAM-Dashboard.desktop" <<'EOF'
 Type=Application
 Name=MEGA RAM Cluster Dashboard
 Comment=Open Live Memory Cluster Telemetry
-Exec=epiphany-browser http://127.0.0.1:18080/
+Exec=google-chrome-container http://127.0.0.1:18080/
 Icon=utilities-system-monitor
 Terminal=false
 EOF
+
+mkdir -p "${HOME}/.config/xfce4" "${HOME}/.local/share/applications"
+cat > "${HOME}/.config/xfce4/helpers.rc" <<'EOF'
+WebBrowser=google-chrome
+TerminalEmulator=xfce4-terminal
+FileManager=Thunar
+EOF
+if [[ -f /usr/share/applications/xfce4-mail-reader.desktop ]]; then
+  cp /usr/share/applications/xfce4-mail-reader.desktop "${HOME}/.local/share/applications/xfce4-mail-reader.desktop"
+  echo 'NoDisplay=true' >> "${HOME}/.local/share/applications/xfce4-mail-reader.desktop"
+fi
+sudo update-desktop-database /usr/share/applications "${HOME}/.local/share/applications" 2>/dev/null || true
 
 cat > "${HOME}/Desktop/Cluster-Status.desktop" <<'EOF'
 [Desktop Entry]
