@@ -12,9 +12,11 @@ import json
 import logging
 import os
 import queue
+import random
 import socket
 import socketserver
 import ssl
+import struct
 import threading
 import time
 import zlib
@@ -139,6 +141,65 @@ class _NodeConnPool:
                 pass
 
 
+def _resolve_ipv4_with_fallback(host: str) -> str:
+    """Resolve host via OS DNS, falling back to UDP A-record lookup on 8.8.8.8."""
+    try:
+        infos = socket.getaddrinfo(host, None, socket.AF_INET, socket.SOCK_STREAM)
+        if infos:
+            return str(infos[0][4][0])
+    except OSError:
+        pass
+
+    # Build minimal DNS A-query packet cleanly in stdlib for broken ISP CNAME resolvers
+    txid = random.randint(0, 65535)
+    qname = b"".join(bytes([len(part)]) + part.encode("ascii") for part in host.strip(".").split(".")) + b"\x00"
+    packet = struct.pack("!HHHHHH", txid, 0x0100, 1, 0, 0, 0) + qname + struct.pack("!HH", 1, 1)
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
+        udp.settimeout(3.0)
+        udp.sendto(packet, ("8.8.8.8", 53))
+        resp, _ = udp.recvfrom(1024)
+    if len(resp) < 12:
+        raise socket.gaierror(f"Short DNS response for {host}")
+    ancount = struct.unpack("!H", resp[6:8])[0]
+    idx = 12
+    while idx < len(resp) and resp[idx] != 0:
+        idx += resp[idx] + 1
+    idx += 5  # null + qtype + qclass
+    for _ in range(ancount):
+        if idx >= len(resp):
+            break
+        if (resp[idx] & 0xC0) == 0xC0:
+            idx += 2
+        else:
+            while idx < len(resp) and resp[idx] != 0:
+                idx += resp[idx] + 1
+            idx += 1
+        if idx + 10 > len(resp):
+            break
+        rtype, _rclass, _ttl, rdlen = struct.unpack("!HHIH", resp[idx : idx + 10])
+        idx += 10
+        if rtype == 1 and rdlen == 4 and idx + 4 <= len(resp):
+            return socket.inet_ntoa(resp[idx : idx + 4])
+        idx += rdlen
+    raise socket.gaierror(f"No IPv4 A record returned by fallback DNS for {host}")
+
+
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    """HTTPSConnection connecting to a fallback IP while enforcing TLS cert check on `host`."""
+
+    def __init__(self, host: str, port: int, connect_ip: str, timeout: float, context: ssl.SSLContext) -> None:
+        super().__init__(host, port=port, timeout=timeout, context=context)
+        self._connect_ip = connect_ip
+
+    def connect(self) -> None:
+        sock = socket.create_connection((self._connect_ip, self.port), self.timeout, self.source_address)
+        try:
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        except OSError:
+            pass
+        self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+
+
 class _HttpNodeConnPool:
     """Thread-safe persistent HTTP/HTTPS connection pool to remote NAT-forwarded nodes."""
 
@@ -155,24 +216,40 @@ class _HttpNodeConnPool:
         self.host = host
         self.port = port
         self.use_tls = use_tls
-        self.timeout_s = max(timeout_s, 10.0 if use_tls else timeout_s)
+        self.timeout_s = max(timeout_s, 15.0 if use_tls else timeout_s)
         self.secret = secret
         self.extra_headers = dict(extra_headers or {})
         self._pool: queue.LifoQueue[http.client.HTTPConnection] = queue.LifoQueue(maxsize=max_conns)
         self._ssl_ctx = ssl.create_default_context() if use_tls else None
+        self._resolved_ip: Optional[str] = None
+        self._cookie_lock = threading.Lock()
+        self._relay_cookie: Optional[str] = None
 
     def _open_conn(self) -> http.client.HTTPConnection:
         if self.use_tls:
-            return http.client.HTTPSConnection(self.host, self.port, timeout=self.timeout_s, context=self._ssl_ctx)
+            assert self._ssl_ctx is not None
+            if self._resolved_ip is None:
+                self._resolved_ip = _resolve_ipv4_with_fallback(self.host)
+            return _PinnedHTTPSConnection(self.host, self.port, self._resolved_ip, self.timeout_s, self._ssl_ctx)
         return http.client.HTTPConnection(self.host, self.port, timeout=self.timeout_s)
 
     def _headers(self, base: Optional[dict[str, str]] = None) -> dict[str, str]:
         hdrs = dict(self.extra_headers)
+        with self._cookie_lock:
+            if self._relay_cookie:
+                hdrs["Cookie"] = self._relay_cookie
         if self.secret:
             hdrs["X-Megaram-Auth"] = self.secret.decode("utf-8", errors="ignore")
         if base:
             hdrs.update(base)
         return hdrs
+
+    def _capture_cookie(self, resp: http.client.HTTPResponse) -> None:
+        for hdr_val in resp.headers.get_all("Set-Cookie") or []:
+            cookie_kv = hdr_val.split(";", 1)[0].strip()
+            if cookie_kv:
+                with self._cookie_lock:
+                    self._relay_cookie = cookie_kv
 
     def rpc(self, opcode: OpCode, payload: bytes) -> tuple[Frame, float]:
         last_exc: Optional[Exception] = None
@@ -197,6 +274,7 @@ class _HttpNodeConnPool:
                         headers=self._headers({"Content-Length": str(len(data)), "X-Page-CRC32": crc}),
                     )
                     resp = conn.getresponse()
+                    self._capture_cookie(resp)
                     raw = resp.read()
                     rtt_ms = (time.perf_counter() - t0) * 1000.0
                     out_frame = (
@@ -208,6 +286,7 @@ class _HttpNodeConnPool:
                     pid = unpack_page_id(payload)
                     conn.request("GET", f"/pages/{pid}", headers=self._headers())
                     resp = conn.getresponse()
+                    self._capture_cookie(resp)
                     raw = resp.read()
                     rtt_ms = (time.perf_counter() - t0) * 1000.0
                     if resp.status == 200:
@@ -221,6 +300,7 @@ class _HttpNodeConnPool:
                     pid = unpack_page_id(payload)
                     conn.request("DELETE", f"/pages/{pid}", headers=self._headers())
                     resp = conn.getresponse()
+                    self._capture_cookie(resp)
                     raw = resp.read()
                     rtt_ms = (time.perf_counter() - t0) * 1000.0
                     out_frame = (
@@ -231,6 +311,7 @@ class _HttpNodeConnPool:
                 elif opcode == OpCode.PING:
                     conn.request("GET", "/health", headers=self._headers())
                     resp = conn.getresponse()
+                    self._capture_cookie(resp)
                     raw = resp.read()
                     rtt_ms = (time.perf_counter() - t0) * 1000.0
                     out_frame = (
@@ -248,6 +329,7 @@ class _HttpNodeConnPool:
                 return out_frame, rtt_ms
             except (OSError, http.client.HTTPException, ProtocolError, ssl.SSLError) as exc:
                 last_exc = exc
+                self._resolved_ip = None
                 if conn is not None:
                     try:
                         conn.close()
