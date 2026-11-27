@@ -1,0 +1,38 @@
+{
+  "cluster_name": "MEGA RAM GAMING CLUSTER",
+  "target_topology": {
+    "main_host": {
+      "role": "gaming-host-and-coordinator",
+      "planned_physical_ram_gb": 16,
+      "planned_gpu": "NVIDIA T4 (16 GB VRAM, requires vWS driver for DirectX/Vulkan)",
+      "coordinator_host": "10.10.0.10",
+      "coordinator_port": 19000,
+      "http_port": 18080,
+      "nbd_port": 10809
+    },
+    "memory_nodes": [
+      {"node_id": "mem-node-01", "host": "10.10.0.11", "port": 19101, "capacity_gb": 16},
+      {"node_id": "mem-node-02", "host": "10.10.0.12", "port": 19101, "capacity_gb": 16},
+      {"node_id": "mem-node-03", "host": "10.10.0.13", "port": 19101, "capacity_gb": 16},
+      {"node_id": "mem-node-04", "host": "10.10.0.14", "port": 19101, "capacity_gb": 16},
+      {"node_id": "mem-node-05", "host": "10.10.0.15", "port": 19101, "capacity_gb": 16},
+      {"node_id": "mem-node-06", "host": "10.10.0.16", "port": 19101, "capacity_gb": 16},
+      {"node_id": "mem-node-07", "host": "10.10.0.17", "port": 19101, "capacity_gb": 16},
+      {"node_id": "mem-node-08", "host": "10.10.0.18", "port": 19101, "capacity_gb": 16},
+      {"node_id": "mem-node-09", "host": "10.10.0.19", "port": 19101, "capacity_gb": 16}
+    ],
+    "total_planned_physical_ram_gb": 160
+  },
+  "memory_policy": {
+    "page_size_bytes": 65536,
+    "replica_factor": 1,
+    "heartbeat_timeout_s": 6.0,
+    "local_zram_priority": 100,
+    "network_nbd_swap_priority": 10,
+    "backing": "tmpfs"
+  },
+  "security": {
+    "secret_env_var": "MEGARAM_SECRET",
+    "transport_recommended": "WireGuard private subnet (10.10.0.0/24) + UFW restricted to private CIDR"
+  }
+}

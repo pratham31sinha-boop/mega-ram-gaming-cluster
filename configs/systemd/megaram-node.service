@@ -1,0 +1,16 @@
+[Unit]
+Description=MEGA RAM GAMING CLUSTER - Remote Memory Node
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=-/etc/megaram/megaram.env
+ExecStart=/usr/bin/python3 -m megaram node --node-id %H --host 0.0.0.0 --port 19101 --advertise-host ${MEGARAM_ADVERTISE_HOST} --coordinator-host ${MEGARAM_COORDINATOR_HOST} --coordinator-port 19000 --capacity-mb 14336 --backing tmpfs
+WorkingDirectory=/opt/megaram
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=35
+
+[Install]
+WantedBy=multi-user.target

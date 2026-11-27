@@ -1,0 +1,14 @@
+[Unit]
+Description=MEGA RAM GAMING CLUSTER - NBD Network Swap Attachment (REQUIRES APPROVAL)
+After=megaram-coordinator.service
+Requires=megaram-coordinator.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStartPre=/sbin/modprobe nbd
+ExecStart=/bin/sh -c 'nbd-client 127.0.0.1 10809 -N megaram0 /dev/nbd0 -b 4096 -t 10 && mkswap /dev/nbd0 && swapon -p 10 /dev/nbd0'
+ExecStop=/bin/sh -c 'swapoff /dev/nbd0 || true; nbd-client -d /dev/nbd0 || true'
+
+[Install]
+WantedBy=multi-user.target

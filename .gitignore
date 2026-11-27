@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+*.pyo
+.runtime/
+*.log
+*.pid
+*.slab
+.env
+megaram.env
+benchmarks/last_benchmark_results.json
+/var/backups/

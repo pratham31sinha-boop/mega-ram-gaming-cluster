@@ -1,0 +1,11 @@
+FROM alpine:latest
+
+RUN apk add --no-cache python3
+
+WORKDIR /opt/megaram
+COPY megaram /opt/megaram/megaram
+
+ENV PYTHONUNBUFFERED=1
+EXPOSE 19000 18080 10809 19101
+
+ENTRYPOINT ["python3", "-m", "megaram"]

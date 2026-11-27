@@ -1,0 +1,15 @@
+[Unit]
+Description=MEGA RAM GAMING CLUSTER - Central Memory Coordinator
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=-/etc/megaram/megaram.env
+ExecStart=/usr/bin/python3 -m megaram coordinator --host 0.0.0.0 --port 19000 --http-host 127.0.0.1 --http-port 18080 --enable-nbd --nbd-host 127.0.0.1 --nbd-port 10809 --nbd-size-mb 147456 --replicas 1
+WorkingDirectory=/opt/megaram
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

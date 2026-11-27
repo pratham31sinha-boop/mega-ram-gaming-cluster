@@ -1,0 +1,21 @@
+{
+  "cluster_name": "MEGA RAM GAMING CLUSTER (Local Container Simulation)",
+  "simulation_notice": "Runs 9 networked Docker containers on one host; remote capacity is backed by host RAM/tmpfs and does NOT add physical RAM.",
+  "coordinator": {
+    "host": "0.0.0.0",
+    "port": 19000,
+    "http_host": "127.0.0.1",
+    "http_port": 18080,
+    "nbd_host": "127.0.0.1",
+    "nbd_port": 10809,
+    "replica_factor": 2,
+    "heartbeat_timeout_s": 5.0
+  },
+  "nodes": {
+    "count": 9,
+    "per_node_capacity_mb": 128,
+    "backing": "ram",
+    "docker_network": "megaram-net",
+    "subnet": "172.29.0.0/24"
+  }
+}

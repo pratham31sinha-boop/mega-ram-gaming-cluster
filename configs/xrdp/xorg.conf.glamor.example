@@ -1,0 +1,11 @@
+# Example /etc/X11/xrdp/xorg.conf snippet for xorgxrdp with Glamor GPU acceleration.
+# Supported on Mesa Intel (i915) and AMD (amdgpu / radeon).
+# Note: Proprietary NVIDIA drivers do NOT support Glamor out-of-the-box; use
+# LizardByte Sunshine + Moonlight or VirtualGL for NVIDIA GPU-accelerated streaming.
+
+Section "Device"
+    Identifier "Video Card (xorgxrdp Glamor)"
+    Driver "xrdpdev"
+    Option "DRMDevice" "/dev/dri/renderD128"
+    Option "DRMAllowList" "i915 amdgpu radeon"
+EndSection
