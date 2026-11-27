@@ -1,20 +1,20 @@
-# Recommended /etc/xrdp/sesman.ini & /etc/xrdp/xrdp.ini security & desktop tweaks
+# Recommended /etc/xrdp/xrdp.ini & /etc/xrdp/sesman.ini security & desktop settings
 # Apply only after backing up /etc/xrdp via scripts/backup_memory_config.sh
 
-[Globals]
-ListenAddress=127.0.0.1
-ListenPort=3389
-# Note: Bind to 127.0.0.1 (tunneled over SSH/WireGuard) or private VPN IP instead of 0.0.0.0!
-# Example WireGuard private host IP: ListenAddress=10.10.0.10
+# In /etc/xrdp/xrdp.ini under [Globals]:
+#   port=tcp://.:3389             # Listen only on 127.0.0.1:3389 (for SSH/WireGuard forwarding)
+# OR:
+#   port=tcp://10.10.0.10:3389    # Listen only on private WireGuard/LAN IP
+# security_layer=tls
+# crypt_level=high
 
+# In /etc/xrdp/sesman.ini:
 [Security]
 AllowRootLogin=false
 MaxLoginRetry=4
 TerminalServerUsers=tsusers
 AlwaysGroupCheck=false
 RestrictOutboundClipboard=false
-; crypt_level=high
-; security_layer=tls
 
 [Sessions]
 X11DisplayOffset=10

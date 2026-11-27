@@ -20,7 +20,9 @@ fi
 
 # Configure xorgxrdp Glamor GPU acceleration for Intel i915 / AMD amdgpu if present
 if [[ -f /etc/X11/xrdp/xorg.conf ]]; then
-  cp -a /etc/X11/xrdp/xorg.conf "/etc/X11/xrdp/xorg.conf.pre_megaram.bak"
+  if [[ ! -f /etc/X11/xrdp/xorg.conf.pre_megaram.bak ]]; then
+    cp -a /etc/X11/xrdp/xorg.conf "/etc/X11/xrdp/xorg.conf.pre_megaram.bak"
+  fi
   if ! grep -q "DRMAllowList" /etc/X11/xrdp/xorg.conf; then
     if lspci | grep -qiE 'Intel.*Graphics|AMD|Radeon'; then
       echo 'Adding Glamor DRMAllowList for Intel/AMD GPU to /etc/X11/xrdp/xorg.conf...'
@@ -32,10 +34,39 @@ if [[ -f /etc/X11/xrdp/xorg.conf ]]; then
   fi
 fi
 
-# Secure XRDP bind address (default 127.0.0.1 for SSH/WireGuard tunneling; never expose unencrypted RDP to 0.0.0.0/internet)
+# Secure XRDP bind address (xrdp >=0.9.x uses `port=tcp://.:3389` for 127.0.0.1 or `port=tcp://<ip>:3389`)
 if [[ -f /etc/xrdp/xrdp.ini ]]; then
-  cp -a /etc/xrdp/xrdp.ini /etc/xrdp/xrdp.ini.pre_megaram.bak
-  sed -i "s/^;*address=.*/address=${LISTEN_ADDR}/" /etc/xrdp/xrdp.ini || true
+  if [[ ! -f /etc/xrdp/xrdp.ini.pre_megaram.bak ]]; then
+    cp -a /etc/xrdp/xrdp.ini /etc/xrdp/xrdp.ini.pre_megaram.bak
+  fi
+  if [[ "${LISTEN_ADDR}" == "127.0.0.1" ]]; then
+    XRDP_PORT_SPEC="tcp://.:3389"
+  elif [[ "${LISTEN_ADDR}" == "0.0.0.0" ]]; then
+    XRDP_PORT_SPEC="3389"
+  else
+    XRDP_PORT_SPEC="tcp://${LISTEN_ADDR}:3389"
+  fi
+  python3 - "${XRDP_PORT_SPEC}" <<'PY'
+import sys
+spec = sys.argv[1]
+path = "/etc/xrdp/xrdp.ini"
+lines = open(path, "r", encoding="utf-8").read().splitlines(keepends=True)
+in_globals = False
+updated = False
+out = []
+for line in lines:
+    stripped = line.strip()
+    if stripped.startswith("[") and stripped.endswith("]"):
+        in_globals = stripped.lower() == "[globals]"
+    elif in_globals and not updated and stripped.startswith("port="):
+        line = f"port={spec}\n"
+        updated = True
+    out.append(line)
+if not updated:
+    raise SystemExit("ERROR: Could not locate port= under [Globals] in /etc/xrdp/xrdp.ini")
+with open(path, "w", encoding="utf-8") as f:
+    f.writelines(out)
+PY
 fi
 
 # Add xrdp user to ssl-cert and render/video groups where available
@@ -60,12 +91,23 @@ if [[ -n "${TARGET_USER}" && "${TARGET_USER}" != "root" ]]; then
   fi
 fi
 
-systemctl enable --now xrdp xrdp-sesman
+systemctl enable xrdp xrdp-sesman
+systemctl restart xrdp xrdp-sesman
 systemctl status xrdp --no-pager -l || true
 
 echo
 echo "XRDP configured securely (listen=${LISTEN_ADDR}, firewall allow=${PRIVATE_CIDR})."
 echo "Do NOT expose port 3389 directly to the public internet."
-echo "Use SSH local port-forward or WireGuard:"
-echo "  ssh -L 3389:127.0.0.1:3389 <user>@<host-ip>"
-echo "Then connect your RDP client to 127.0.0.1:3389 using your strong OS account password."
+if [[ "${LISTEN_ADDR}" == "127.0.0.1" ]]; then
+  if ! systemctl is-active --quiet ssh 2>/dev/null && ! systemctl is-active --quiet sshd 2>/dev/null; then
+    echo "NOTICE: OpenSSH server is not running on this host (needed for SSH -L forwarding from another PC)."
+    echo "  Either install SSH:  sudo apt-get install -y openssh-server && sudo systemctl enable --now ssh"
+    echo "  Or bind XRDP to private LAN IP directly:  sudo $0 ${PRIVATE_CIDR} <host-private-ip>"
+  fi
+  echo "From a remote client machine (not this host itself), tunnel via SSH:"
+  echo "  ssh -L 3389:127.0.0.1:3389 ${TARGET_USER:-<user>}@<host-ip>"
+  echo "Then connect your RDP client to 127.0.0.1:3389."
+else
+  echo "From a remote client inside ${PRIVATE_CIDR}, connect your RDP client directly to:"
+  echo "  ${LISTEN_ADDR}:3389"
+fi
