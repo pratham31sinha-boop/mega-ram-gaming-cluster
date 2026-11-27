@@ -14,6 +14,7 @@ import urllib.request
 from typing import Optional
 
 from .coordinator import MemoryCoordinator
+from .http_node import HttpMemoryNodeServer
 from .memory_tier import inspect_host_capabilities
 from .monitor import MonitorHTTPServer
 from .nbd_server import DistributedNBDServer
@@ -138,6 +139,56 @@ def cmd_drain(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_http_node(args: argparse.Namespace) -> int:
+    secret_raw = _read_secret(args.secret_env)
+    auth_token = secret_raw.decode("utf-8", errors="ignore") if secret_raw else None
+    node = HttpMemoryNodeServer(
+        node_id=args.node_id,
+        listen_host=args.host,
+        listen_port=args.port,
+        capacity_bytes=args.capacity_mb * 1024 * 1024,
+        backing=args.backing,
+        auth_token=auth_token,
+        simulated=args.simulated,
+    )
+    node.serve_forever_with_signals()
+    return 0
+
+
+def cmd_attach_http(args: argparse.Namespace) -> int:
+    from urllib.parse import urlparse
+
+    parsed = urlparse(args.url)
+    transport = parsed.scheme or "https"
+    host = parsed.hostname or args.url
+    port = parsed.port or (443 if transport == "https" else 80)
+    extra_headers: dict[str, str] = {}
+    if args.github_token_env:
+        tok = os.environ.get(args.github_token_env, "").strip()
+        if tok:
+            extra_headers["X-Github-Token"] = tok
+    payload = {
+        "node_id": args.node_id,
+        "host": host,
+        "port": port,
+        "transport": transport,
+        "capacity_bytes": args.capacity_mb * 1024 * 1024,
+        "backing": "ram",
+        "simulated": args.simulated,
+        "extra_headers": extra_headers,
+    }
+    url = f"http://{args.http_host}:{args.http_port}/nodes/register"
+    req = urllib.request.Request(
+        url,
+        method="POST",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+    )
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        print(resp.read().decode("utf-8"))
+    return 0
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(prog="megaram", description="MEGA RAM GAMING CLUSTER CLI")
     parser.add_argument("-v", "--verbose", action="store_true")
@@ -188,6 +239,26 @@ def main(argv: Optional[list[str]] = None) -> int:
     p_drain.add_argument("--http-host", default="127.0.0.1")
     p_drain.add_argument("--http-port", type=int, default=18080)
     p_drain.set_defaults(func=cmd_drain)
+
+    p_http_node = sub.add_parser("http-node", help="Run HTTP/HTTPS memory supporter node (for Codespaces / NAT)")
+    p_http_node.add_argument("--node-id", required=True)
+    p_http_node.add_argument("--host", default="0.0.0.0")
+    p_http_node.add_argument("--port", type=int, default=19180)
+    p_http_node.add_argument("--capacity-mb", type=int, default=12288)
+    p_http_node.add_argument("--backing", choices=["ram", "tmpfs"], default="ram")
+    p_http_node.add_argument("--simulated", action="store_true")
+    p_http_node.add_argument("--secret-env", default="MEGARAM_SECRET")
+    p_http_node.set_defaults(func=cmd_http_node)
+
+    p_attach = sub.add_parser("attach-http", help="Attach a remote HTTP/HTTPS supporter node to Coordinator")
+    p_attach.add_argument("--node-id", required=True)
+    p_attach.add_argument("--url", required=True, help="e.g. https://<codespace>-19180.app.github.dev")
+    p_attach.add_argument("--capacity-mb", type=int, default=12288)
+    p_attach.add_argument("--github-token-env", default=None)
+    p_attach.add_argument("--http-host", default="127.0.0.1")
+    p_attach.add_argument("--http-port", type=int, default=18080)
+    p_attach.add_argument("--simulated", action="store_true")
+    p_attach.set_defaults(func=cmd_attach_http)
 
     args = parser.parse_args(argv)
     _configure_logging(args.verbose)

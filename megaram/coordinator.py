@@ -7,18 +7,23 @@ graceful drain migrations, failure detection, and live cluster telemetry.
 
 from __future__ import annotations
 
+import http.client
+import json
 import logging
 import os
 import queue
 import socket
 import socketserver
+import ssl
 import threading
 import time
+import zlib
 from dataclasses import asdict, dataclass, field
 from typing import Any, Optional
 
 from .memory_tier import compute_memory_tiers
 from .protocol import (
+    Frame,
     OpCode,
     ProtocolError,
     decode_frame,
@@ -27,6 +32,8 @@ from .protocol import (
     encode_json,
     pack_page_id,
     pack_put_page,
+    unpack_page_id,
+    unpack_put_page,
 )
 
 LOGGER = logging.getLogger("megaram.coordinator")
@@ -41,6 +48,7 @@ class NodeRecord:
     free_bytes: int
     used_bytes: int = 0
     backing: str = "ram"
+    transport: str = "tcp"  # tcp | http | https
     simulated: bool = False
     status: str = "ONLINE"  # ONLINE | DRAINING | OFFLINE
     manually_drained: bool = False
@@ -125,6 +133,136 @@ class _NodeConnPool:
             try:
                 s = self._pool.get_nowait()
                 s.close()
+            except queue.Empty:
+                break
+            except OSError:
+                pass
+
+
+class _HttpNodeConnPool:
+    """Thread-safe persistent HTTP/HTTPS connection pool to remote NAT-forwarded nodes."""
+
+    def __init__(
+        self,
+        host: str,
+        port: int,
+        use_tls: bool,
+        timeout_s: float,
+        secret: Optional[bytes],
+        extra_headers: Optional[dict[str, str]] = None,
+        max_conns: int = 8,
+    ) -> None:
+        self.host = host
+        self.port = port
+        self.use_tls = use_tls
+        self.timeout_s = max(timeout_s, 10.0 if use_tls else timeout_s)
+        self.secret = secret
+        self.extra_headers = dict(extra_headers or {})
+        self._pool: queue.LifoQueue[http.client.HTTPConnection] = queue.LifoQueue(maxsize=max_conns)
+        self._ssl_ctx = ssl.create_default_context() if use_tls else None
+
+    def _open_conn(self) -> http.client.HTTPConnection:
+        if self.use_tls:
+            return http.client.HTTPSConnection(self.host, self.port, timeout=self.timeout_s, context=self._ssl_ctx)
+        return http.client.HTTPConnection(self.host, self.port, timeout=self.timeout_s)
+
+    def _headers(self, base: Optional[dict[str, str]] = None) -> dict[str, str]:
+        hdrs = dict(self.extra_headers)
+        if self.secret:
+            hdrs["X-Megaram-Auth"] = self.secret.decode("utf-8", errors="ignore")
+        if base:
+            hdrs.update(base)
+        return hdrs
+
+    def rpc(self, opcode: OpCode, payload: bytes) -> tuple[Frame, float]:
+        last_exc: Optional[Exception] = None
+        for attempt in range(2):
+            conn: Optional[http.client.HTTPConnection] = None
+            from_pool = False
+            try:
+                try:
+                    conn = self._pool.get_nowait()
+                    from_pool = True
+                except queue.Empty:
+                    conn = self._open_conn()
+
+                t0 = time.perf_counter()
+                if opcode == OpCode.PUT_PAGE:
+                    pid, data = unpack_put_page(payload)
+                    crc = f"{(zlib.crc32(data) & 0xFFFFFFFF):08x}"
+                    conn.request(
+                        "PUT",
+                        f"/pages/{pid}",
+                        body=data,
+                        headers=self._headers({"Content-Length": str(len(data)), "X-Page-CRC32": crc}),
+                    )
+                    resp = conn.getresponse()
+                    raw = resp.read()
+                    rtt_ms = (time.perf_counter() - t0) * 1000.0
+                    out_frame = (
+                        Frame(OpCode.PUT_ACK, 0, 0, pack_page_id(pid))
+                        if resp.status == 200
+                        else Frame(OpCode.ERROR_RESP, 0, 0, raw)
+                    )
+                elif opcode == OpCode.GET_PAGE:
+                    pid = unpack_page_id(payload)
+                    conn.request("GET", f"/pages/{pid}", headers=self._headers())
+                    resp = conn.getresponse()
+                    raw = resp.read()
+                    rtt_ms = (time.perf_counter() - t0) * 1000.0
+                    if resp.status == 200:
+                        exp_crc = resp.getheader("X-Page-CRC32")
+                        if exp_crc and f"{(zlib.crc32(raw) & 0xFFFFFFFF):08x}" != exp_crc.lower():
+                            raise ProtocolError("HTTP GET page CRC32 mismatch")
+                        out_frame = Frame(OpCode.GET_ACK, 0, 0, raw)
+                    else:
+                        out_frame = Frame(OpCode.ERROR_RESP, 0, 0, raw)
+                elif opcode == OpCode.DEL_PAGE:
+                    pid = unpack_page_id(payload)
+                    conn.request("DELETE", f"/pages/{pid}", headers=self._headers())
+                    resp = conn.getresponse()
+                    raw = resp.read()
+                    rtt_ms = (time.perf_counter() - t0) * 1000.0
+                    out_frame = (
+                        Frame(OpCode.DEL_ACK, 0, 0, raw)
+                        if resp.status == 200
+                        else Frame(OpCode.ERROR_RESP, 0, 0, raw)
+                    )
+                elif opcode == OpCode.PING:
+                    conn.request("GET", "/health", headers=self._headers())
+                    resp = conn.getresponse()
+                    raw = resp.read()
+                    rtt_ms = (time.perf_counter() - t0) * 1000.0
+                    out_frame = (
+                        Frame(OpCode.PONG, 0, 0, raw)
+                        if resp.status == 200
+                        else Frame(OpCode.ERROR_RESP, 0, 0, raw)
+                    )
+                else:
+                    raise RuntimeError(f"Unsupported HTTP node opcode {opcode}")
+
+                try:
+                    self._pool.put_nowait(conn)
+                except queue.Full:
+                    conn.close()
+                return out_frame, rtt_ms
+            except (OSError, http.client.HTTPException, ProtocolError, ssl.SSLError) as exc:
+                last_exc = exc
+                if conn is not None:
+                    try:
+                        conn.close()
+                    except OSError:
+                        pass
+                if attempt == 0 and from_pool:
+                    continue
+                break
+        raise RuntimeError(f"HTTP RPC to {self.host}:{self.port} failed: {last_exc}")
+
+    def close_all(self) -> None:
+        while True:
+            try:
+                c = self._pool.get_nowait()
+                c.close()
             except queue.Empty:
                 break
             except OSError:
@@ -252,18 +390,31 @@ class MemoryCoordinator:
     def register_node(self, info: dict[str, Any]) -> dict[str, Any]:
         node_id = str(info["node_id"])
         host = str(info["host"])
-        port = int(info["port"])
+        transport = str(info.get("transport", "tcp")).lower()
+        default_port = 443 if transport == "https" else (80 if transport == "http" else 19101)
+        port = int(info.get("port", default_port))
         cap = int(info["capacity_bytes"])
         free = int(info.get("free_bytes", cap))
         used = int(info.get("used_bytes", 0))
         backing = str(info.get("backing", "ram"))
         simulated = bool(info.get("simulated", False))
+        extra_headers = info.get("extra_headers") if isinstance(info.get("extra_headers"), dict) else None
 
         with self._lock:
             old_pool = self._pools.pop(node_id, None)
             if old_pool is not None:
                 old_pool.close_all()
-            self._pools[node_id] = _NodeConnPool(host, port, self.rpc_timeout_s, self.secret)
+            if transport in ("http", "https"):
+                self._pools[node_id] = _HttpNodeConnPool(
+                    host=host,
+                    port=port,
+                    use_tls=(transport == "https"),
+                    timeout_s=self.rpc_timeout_s,
+                    secret=self.secret,
+                    extra_headers=extra_headers,
+                )
+            else:
+                self._pools[node_id] = _NodeConnPool(host, port, self.rpc_timeout_s, self.secret)
             self._nodes[node_id] = NodeRecord(
                 node_id=node_id,
                 host=host,
@@ -272,11 +423,20 @@ class MemoryCoordinator:
                 free_bytes=free,
                 used_bytes=used,
                 backing=backing,
+                transport=transport,
                 simulated=simulated,
                 status="ONLINE",
             )
-        LOGGER.info("Registered node %s (%s:%d, cap=%.1f MiB, simulated=%s)", node_id, host, port, cap / (1024 * 1024), simulated)
-        return {"status": "registered", "node_id": node_id}
+        LOGGER.info(
+            "Registered node %s (%s://%s:%d, cap=%.1f MiB, simulated=%s)",
+            node_id,
+            transport,
+            host,
+            port,
+            cap / (1024 * 1024),
+            simulated,
+        )
+        return {"status": "registered", "node_id": node_id, "transport": transport}
 
     def record_heartbeat(self, info: dict[str, Any]) -> dict[str, Any]:
         node_id = str(info["node_id"])
@@ -299,6 +459,32 @@ class MemoryCoordinator:
     def _watchdog_loop(self) -> None:
         interval = max(0.1, min(1.0, self.heartbeat_timeout_s / 2.0))
         while not self._stop_event.wait(interval):
+            # Poll remote HTTP/HTTPS supporter nodes proactively so NAT-forwarded nodes stay fresh
+            with self._lock:
+                http_nodes = [
+                    (nid, rec, self._pools.get(nid))
+                    for nid, rec in self._nodes.items()
+                    if rec.transport in ("http", "https") and not rec.manually_drained and rec.status != "DRAINING"
+                ]
+            for nid, rec, pool in http_nodes:
+                if pool is None:
+                    continue
+                if (time.time() - rec.last_heartbeat) < max(2.0, self.heartbeat_timeout_s / 2.0):
+                    continue
+                try:
+                    resp, rtt_ms = pool.rpc(OpCode.PING, b"")
+                    if resp.opcode == OpCode.PONG:
+                        hdata = json.loads(resp.payload.decode("utf-8"))
+                        with self._lock:
+                            rec.status = "ONLINE"
+                            rec.last_heartbeat = time.time()
+                            rec.rtt_ms = rtt_ms
+                            rec.free_bytes = int(hdata.get("free_bytes", rec.free_bytes))
+                            rec.used_bytes = int(hdata.get("used_bytes", rec.used_bytes))
+                            rec.pages_stored = int(hdata.get("pages_stored", rec.pages_stored))
+                except Exception:
+                    pass
+
             now = time.time()
             stale_ids: list[str] = []
             with self._lock:

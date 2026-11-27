@@ -72,6 +72,16 @@ class MonitorHTTPServer:
                         res = coord.drain_node(parts[1])
                         self._send_json(200, res)
                         return
+                if self.path == "/nodes/register":
+                    try:
+                        length = int(self.headers.get("Content-Length", "0"))
+                        raw = self.rfile.read(length) if length > 0 else b"{}"
+                        info = json.loads(raw.decode("utf-8"))
+                        res = coord.register_node(info)
+                        self._send_json(200, res)
+                    except Exception as exc:
+                        self._send_json(400, {"error": str(exc)})
+                    return
                 self._send_json(404, {"error": "not_found"})
 
         self._httpd = ThreadingHTTPServer((self.host, self.port), Handler)

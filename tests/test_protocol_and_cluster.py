@@ -10,6 +10,7 @@ import time
 import unittest
 
 from megaram.coordinator import MemoryCoordinator
+from megaram.http_node import HttpMemoryNodeServer
 from megaram.nbd_server import (
     NBD_CMD_DISC,
     NBD_CMD_FLUSH,
@@ -241,6 +242,46 @@ class TestProtocolAndCluster(unittest.TestCase):
         finally:
             nbd.stop()
             node.stop(drain=False)
+            coord.stop()
+
+    def test_http_supporter_nodes_registration_and_roundtrip(self) -> None:
+        coord = MemoryCoordinator(listen_host="127.0.0.1", listen_port=0, heartbeat_timeout_s=5.0, secret=b"http-sec")
+        coord.start()
+        h1 = HttpMemoryNodeServer("http-1", "127.0.0.1", 0, capacity_bytes=4 * 1024 * 1024, auth_token="http-sec")
+        h2 = HttpMemoryNodeServer("http-2", "127.0.0.1", 0, capacity_bytes=4 * 1024 * 1024, auth_token="http-sec")
+        h1.start()
+        h2.start()
+        try:
+            coord.register_node({
+                "node_id": "http-1",
+                "host": "127.0.0.1",
+                "port": h1.bound_port,
+                "transport": "http",
+                "capacity_bytes": 4 * 1024 * 1024,
+            })
+            coord.register_node({
+                "node_id": "http-2",
+                "host": "127.0.0.1",
+                "port": h2.bound_port,
+                "transport": "http",
+                "capacity_bytes": 4 * 1024 * 1024,
+            })
+            for pid in range(6):
+                coord.put_page(5000 + pid, bytes([(pid + 1) * 11]) * 16384)
+            for pid in range(6):
+                self.assertEqual(coord.get_page(5000 + pid), bytes([(pid + 1) * 11]) * 16384)
+            snap = coord.status_snapshot()
+            self.assertEqual(snap["nodes_online"], 2)
+            self.assertEqual(snap["pages_tracked"], 6)
+            # Drain http-1 into http-2 over HTTP
+            res = coord.drain_node("http-1")
+            self.assertEqual(res["status"], "drained")
+            self.assertEqual(res["failed"], 0)
+            for pid in range(6):
+                self.assertEqual(coord.get_page(5000 + pid), bytes([(pid + 1) * 11]) * 16384)
+        finally:
+            h1.stop()
+            h2.stop()
             coord.stop()
 
 

@@ -1,0 +1,17 @@
+{
+  "name": "MEGA RAM GAMING CLUSTER - 16GB Remote Supporter Node",
+  "image": "mcr.microsoft.com/devcontainers/python:1-3.12-bookworm",
+  "hostRequirements": {
+    "cpus": 4,
+    "memory": "16gb",
+    "storage": "32gb"
+  },
+  "forwardPorts": [19180],
+  "portsAttributes": {
+    "19180": {
+      "label": "MEGA RAM HTTP Supporter Node",
+      "onAutoForward": "silent"
+    }
+  },
+  "postStartCommand": "nohup bash -c 'PYTHONPATH=/workspaces/mega-ram-gaming-cluster python3 -m megaram http-node --node-id ${CODESPACE_NAME:-cs-node} --host 0.0.0.0 --port 19180 --capacity-mb 12288 > /tmp/megaram-http-node.log 2>&1 &'"
+}
