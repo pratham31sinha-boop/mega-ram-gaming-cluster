@@ -5,10 +5,12 @@ from __future__ import annotations
 import json
 import logging
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Optional
 
 from .coordinator import MemoryCoordinator
+from .pager import PagedArena
 
 LOGGER = logging.getLogger("megaram.monitor")
 
@@ -81,6 +83,45 @@ class MonitorHTTPServer:
                         self._send_json(200, res)
                     except Exception as exc:
                         self._send_json(400, {"error": str(exc)})
+                    return
+                if self.path == "/selftest":
+                    try:
+                        length = int(self.headers.get("Content-Length", "0"))
+                        raw = self.rfile.read(length) if length > 0 else b"{}"
+                        params = json.loads(raw.decode("utf-8")) if raw.strip() else {}
+                        total_mb = min(64, max(1, int(params.get("total_mb", 4))))
+                        local_cache_mb = min(16, max(1, int(params.get("local_cache_mb", 1))))
+                        page_size = 65536
+                        arena = PagedArena(
+                            coordinator=coord,
+                            local_cache_bytes=local_cache_mb * 1024 * 1024,
+                            page_size=page_size,
+                            remote_enabled=True,
+                        )
+                        reg = arena.alloc_region(total_mb * 1024 * 1024, "cloud_selftest")
+                        chunk = bytes([(i * 19) & 0xFF for i in range(page_size)])
+                        t0 = time.perf_counter()
+                        for off in range(0, total_mb * 1024 * 1024, page_size):
+                            arena.write_region(reg, off, chunk)
+                        # Read back cold spilled portion from start of region
+                        got = arena.read_region(reg, 0, page_size)
+                        verified = got == chunk
+                        dt = max(1e-6, time.perf_counter() - t0)
+                        st = arena.stats()
+                        arena.free_region(reg)
+                        self._send_json(
+                            200,
+                            {
+                                "ok": verified,
+                                "elapsed_s": round(dt, 3),
+                                "total_mb": total_mb,
+                                "local_cache_mb": local_cache_mb,
+                                "pager_stats": st,
+                                "cluster": coord.status_snapshot(),
+                            },
+                        )
+                    except Exception as exc:
+                        self._send_json(500, {"ok": False, "error": str(exc)})
                     return
                 self._send_json(404, {"error": "not_found"})
 
