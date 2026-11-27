@@ -26,7 +26,7 @@ fi
 if command -v websockify >/dev/null 2>&1 && ! pgrep -f "websockify.*6080" >/dev/null 2>&1; then
   WEB_DIR="/usr/share/novnc"
   [[ -d "${WEB_DIR}" ]] || WEB_DIR="/usr/share/novnc/utils"
-  setsid -f websockify --web "${WEB_DIR}" 0.0.0.0:6080 127.0.0.1:5901 </dev/null >/tmp/novnc.log 2>&1
+  setsid -f /usr/bin/websockify --web "${WEB_DIR}" 0.0.0.0:6080 127.0.0.1:5901 </dev/null >/tmp/novnc.log 2>&1 || true
   echo "Started noVNC browser desktop on :6080"
 fi
 
