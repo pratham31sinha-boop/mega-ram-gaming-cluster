@@ -81,12 +81,24 @@ if command -v ufw >/dev/null 2>&1; then
   ufw allow from "${PRIVATE_CIDR}" to any port 19101 proto tcp comment "MEGA-RAM node private subnet" || true
 fi
 
-# Ensure Xfce session launches cleanly under XRDP for local user if .xsession missing
+# Ensure Xfce session launches cleanly under XRDP with an isolated D-Bus session
 TARGET_USER="${SUDO_USER:-$(logname 2>/dev/null || echo '')}"
 if [[ -n "${TARGET_USER}" && "${TARGET_USER}" != "root" ]]; then
   USER_HOME="$(getent passwd "${TARGET_USER}" | cut -d: -f6)"
-  if [[ -n "${USER_HOME}" && ! -f "${USER_HOME}/.xsession" ]]; then
-    echo "startxfce4" > "${USER_HOME}/.xsession"
+  if [[ -n "${USER_HOME}" ]]; then
+    if [[ -f "${USER_HOME}/.xsession" && ! -f "${USER_HOME}/.xsession.pre_megaram.bak" ]]; then
+      cp -a "${USER_HOME}/.xsession" "${USER_HOME}/.xsession.pre_megaram.bak"
+    fi
+    cat > "${USER_HOME}/.xsession" <<'EOF'
+#!/bin/sh
+unset DBUS_SESSION_BUS_ADDRESS
+unset SESSION_MANAGER
+if [ -x /usr/bin/dbus-run-session ]; then
+  exec /usr/bin/dbus-run-session -- startxfce4
+fi
+exec startxfce4
+EOF
+    chmod 0755 "${USER_HOME}/.xsession"
     chown "${TARGET_USER}:${TARGET_USER}" "${USER_HOME}/.xsession"
   fi
 fi
