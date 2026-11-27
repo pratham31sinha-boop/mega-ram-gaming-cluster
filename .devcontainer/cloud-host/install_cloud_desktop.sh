@@ -2,15 +2,115 @@
 set -euo pipefail
 
 export DEBIAN_FRONTEND=noninteractive
-echo "=== Installing Python, XFCE, noVNC, TigerVNC, and XRDP inside Cloud Main Host ==="
+echo "=== Installing Full Polished Ubuntu 24.04 XFCE Desktop inside Cloud Main Host ==="
 sudo rm -f /etc/apt/sources.list.d/yarn* 2>/dev/null || true
 sudo DEBIAN_FRONTEND=noninteractive apt-get update -qq
 sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
-  python3 xfce4 xfce4-terminal dbus-x11 tigervnc-standalone-server novnc websockify xrdp xorgxrdp mesa-utils procps
+  python3 python3-pil xfce4 xfce4-terminal xfce4-whiskermenu-plugin xfce4-taskmanager \
+  xfce4-notifyd dbus-x11 tigervnc-standalone-server novnc websockify xrdp xorgxrdp \
+  mesa-utils procps yaru-theme-gtk yaru-theme-icon papirus-icon-theme arc-theme \
+  fonts-inter fonts-noto-core mousepad ristretto file-roller thunar-archive-plugin \
+  gvfs-backends btop htop epiphany-browser desktop-base
 
 sudo usermod -aG ssl-cert xrdp 2>/dev/null || true
 sudo usermod -aG render xrdp 2>/dev/null || true
 sudo usermod -aG video xrdp 2>/dev/null || true
+
+# Generate clean dark gradient MEGA RAM wallpaper
+python3 - <<'PY'
+import os
+from PIL import Image, ImageDraw
+w, h = 1920, 1080
+img = Image.new("RGB", (w, h))
+draw = ImageDraw.Draw(img)
+for y in range(h):
+    t = y / (h - 1)
+    r = int(13 + 10 * t)
+    g = int(19 + 20 * t)
+    b = int(33 + 38 * t)
+    draw.line([(0, y), (w, y)], fill=(r, g, b))
+os.makedirs(os.path.expanduser("~/.config"), exist_ok=True)
+img.save(os.path.expanduser("~/.config/megaram-wallpaper.png"))
+PY
+
+mkdir -p "${HOME}/.config/xfce4/xfconf/xfce-perchannel-xml" "${HOME}/Desktop"
+cat > "${HOME}/.config/xfce4/xfconf/xfce-perchannel-xml/xsettings.xml" <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<channel name="xsettings" version="1.0">
+  <property name="Net" type="empty">
+    <property name="ThemeName" type="string" value="Yaru-dark"/>
+    <property name="IconThemeName" type="string" value="Papirus-Dark"/>
+  </property>
+  <property name="Gtk" type="empty">
+    <property name="FontName" type="string" value="Inter 10"/>
+  </property>
+  <property name="Xft" type="empty">
+    <property name="Antialias" type="int" value="1"/>
+    <property name="HintStyle" type="string" value="hintslight"/>
+    <property name="RGBA" type="string" value="rgb"/>
+  </property>
+</channel>
+EOF
+
+cat > "${HOME}/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml" <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<channel name="xfwm4" version="1.0">
+  <property name="general" type="empty">
+    <property name="theme" type="string" value="Yaru-dark"/>
+    <property name="title_font" type="string" value="Inter Bold 10"/>
+    <property name="use_compositing" type="bool" value="false"/>
+  </property>
+</channel>
+EOF
+
+cat > "${HOME}/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-desktop.xml" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<channel name="xfce4-desktop" version="1.0">
+  <property name="backdrop" type="empty">
+    <property name="screen0" type="empty">
+      <property name="monitorVNC-0" type="empty">
+        <property name="workspace0" type="empty">
+          <property name="last-image" type="string" value="${HOME}/.config/megaram-wallpaper.png"/>
+          <property name="image-style" type="int" value="5"/>
+        </property>
+      </property>
+    </property>
+  </property>
+</channel>
+EOF
+
+cat > "${HOME}/Desktop/MEGA-RAM-Dashboard.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=MEGA RAM Cluster Dashboard
+Comment=Open Live Memory Cluster Telemetry
+Exec=epiphany-browser http://127.0.0.1:18080/
+Icon=utilities-system-monitor
+Terminal=false
+EOF
+
+cat > "${HOME}/Desktop/Cluster-Status.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Cluster Status (Live)
+Comment=Live MEGA RAM Memory Pool Status
+Exec=xfce4-terminal --title="MEGA RAM Cluster Status" -e "bash -c 'cd /workspaces/mega-ram-gaming-cluster && watch -n 2 python3 -m megaram status'"
+Icon=utilities-terminal
+Terminal=false
+EOF
+
+cat > "${HOME}/Desktop/System-Monitor.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=System Monitor (btop)
+Comment=CPU and Memory Usage Monitor
+Exec=xfce4-terminal --title="System Monitor" -e btop
+Icon=org.xfce.taskmanager
+Terminal=false
+EOF
+
+chmod +x "${HOME}/Desktop/"*.desktop
+
 cat > "${HOME}/.xsession" <<'EOF'
 #!/bin/sh
 unset DBUS_SESSION_BUS_ADDRESS
@@ -18,4 +118,4 @@ unset SESSION_MANAGER
 exec dbus-run-session -- startxfce4
 EOF
 chmod +x "${HOME}/.xsession"
-echo "Cloud desktop packages installed cleanly."
+echo "Polished Ubuntu 24.04 desktop setup complete."
